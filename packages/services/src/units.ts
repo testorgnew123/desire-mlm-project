@@ -5,6 +5,7 @@ import { writeAuditLog, type AuditContext } from "./audit";
 import { assertValidTransition, InvalidTransitionError } from "./unit-transitions";
 import { effectiveUnitStatus } from "./holds";
 import { ForbiddenError, assertPermission } from "./rbac";
+import { queueShowroomPush } from "./showroom-push";
 
 /** Longest reason accepted; it is shown on the board and kept in the history. */
 export const MAX_BLOCK_REASON_LENGTH = 500;
@@ -36,6 +37,7 @@ export async function transitionUnitStatus(
     assertValidTransition(unit.status, params.to);
     await applyTransition(tx, unit.id, unit.status, params.to, params.reason, params.audit);
   });
+  await queueShowroomPush(db, { unitId: params.unitId });
 }
 
 async function applyTransition(
@@ -155,6 +157,7 @@ export async function blockUnit(
       reason,
     });
   });
+  await queueShowroomPush(db, { unitId: params.unitId });
 }
 
 function requireUserActor(audit: AuditContext, what: string): string {
@@ -176,7 +179,7 @@ export async function unblockUnit(
   params: { unitId: string; reason?: string; audit: AuditContext },
 ): Promise<{ restoredTo: UnitStatus }> {
   const actorId = requireUserActor(params.audit, "Unblocking a plot");
-  return db.$transaction(async (tx) => {
+  const result = await db.$transaction(async (tx) => {
     // Locked like blockUnit, so two admins unblocking at once write one history
     // row, not two.
     await tx.$queryRaw`SELECT "id" FROM "units" WHERE "id" = ${params.unitId} FOR UPDATE`;
@@ -234,6 +237,8 @@ export async function unblockUnit(
 
     return { restoredTo };
   });
+  await queueShowroomPush(db, { unitId: params.unitId });
+  return result;
 }
 
 function isRestorable(status: UnitStatus): boolean {

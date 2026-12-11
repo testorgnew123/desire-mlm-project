@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET as health } from "../app/api/health/route";
 import { POST as expireHolds } from "../app/api/jobs/holds/expire/route";
 import { POST as backupDump } from "../app/api/jobs/backup/dump/route";
@@ -89,5 +89,45 @@ describe("POST /api/jobs/holds/expire", () => {
     expect(await unitStatus(lapsed!.id)).toBe("AVAILABLE");
     expect(await unitStatus(live!.id)).toBe("HELD");
     expect((await db.unitHold.findUniqueOrThrow({ where: { id: lapsedHold.id } })).releaseReason).toBe("EXPIRED");
+  });
+
+  describe("and the project's showroom", () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      delete process.env.SHOWROOM_LINKS;
+    });
+
+    it("gets every plot again, the freed plot AVAILABLE and the live hold HELD", async () => {
+      const fetchMock = vi.fn<typeof fetch>(async () => Response.json({ applied: true }));
+      vi.stubGlobal("fetch", fetchMock);
+      process.env.SHOWROOM_LINKS = JSON.stringify({ [w.project.code]: { url: "https://showroom.test/api/crm/plots", secret: "s".repeat(40) } });
+      const [lapsed, live] = w.plots;
+      const lapsedHold = await db.unitHold.create({
+        data: { orgId: "org_test_web", unitId: lapsed!.id, associateId: w.seller.associateId!, expiresAt: new Date(Date.now() - 3_600_000) },
+      });
+      await db.unit.update({ where: { id: lapsed!.id }, data: { status: "HELD", currentHoldId: lapsedHold.id } });
+      const liveHold = await db.unitHold.create({
+        data: { orgId: "org_test_web", unitId: live!.id, associateId: w.rival.associateId!, expiresAt: new Date(Date.now() + 3_600_000) },
+      });
+      await db.unit.update({ where: { id: live!.id }, data: { status: "HELD", currentHoldId: liveHold.id } });
+
+      const response = await expireHolds(request("/api/jobs/holds/expire", { method: "POST", headers: { "x-job-secret": JOB_SECRET } }));
+
+      expect(response.status).toBe(200);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0]!;
+      expect(String(url)).toBe("https://showroom.test/api/crm/plots");
+      const sent = JSON.parse(String(init?.body)) as { project: string; plots: { no: string; status: string }[] };
+      expect(sent.project).toBe(w.project.code);
+      expect(Object.fromEntries(sent.plots.map((p) => [p.no, p.status]))).toEqual({ [lapsed!.unitNumber]: "AVAILABLE", [live!.unitNumber]: "HELD", [w.plots[2]!.unitNumber]: "AVAILABLE" });
+    });
+
+    it("hears nothing while SHOWROOM_LINKS is unset", async () => {
+      const fetchMock = vi.fn<typeof fetch>();
+      vi.stubGlobal("fetch", fetchMock);
+      const response = await expireHolds(request("/api/jobs/holds/expire", { method: "POST", headers: { "x-job-secret": JOB_SECRET } }));
+      expect(response.status).toBe(200);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
   });
 });

@@ -17,6 +17,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { getPrismaClient } from "@desire/db";
 import { expireStaleHolds } from "@desire/services/holds";
+import { pushAllShowrooms } from "@desire/services/showroom-push";
 
 // This handler mutates and must run per request; never statically optimised.
 export const dynamic = "force-dynamic";
@@ -89,6 +90,11 @@ export async function POST(request: Request) {
   // harmless. Any bookkeeping added at this layer would be the thing that
   // breaks that.
   const { released } = await expireStaleHolds(getPrismaClient());
+
+  // Every linked showroom gets its project's plots again: that carries the holds
+  // released above, and repairs any push that was lost since the last run
+  // (packages/services/src/showroom-push.ts). Never throws.
+  await pushAllShowrooms(getPrismaClient());
 
   // expireStaleHolds returns the released holds so this endpoint can notify the
   // associates who lost them. There is no notification service yet, so the

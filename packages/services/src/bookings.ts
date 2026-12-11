@@ -18,6 +18,7 @@ import { writeAuditLog, type AuditContext } from "./audit";
 import { notifyBookingCancelled, notifyBookingConfirmed, notifyBookingDrafted } from "./booking-mail";
 import { assertPermission, ForbiddenError, getAccessibleAssociateIds, type ScopeMode } from "./rbac";
 import { effectiveUnitStatus, isHoldLive } from "./holds";
+import { queueShowroomPush } from "./showroom-push";
 import { assertValidTransition } from "./unit-transitions";
 import { resolveUnitAreas, type UnitTypeAreas } from "./projects";
 import {
@@ -604,6 +605,7 @@ export async function confirmBooking(
     return { ...confirmed, costSheetLines };
   });
 
+  await queueShowroomPush(db, { unitId: confirmedBooking.unitId });
   await notifyBookingConfirmed(db, { bookingId: confirmedBooking.id });
   return confirmedBooking;
 }
@@ -894,6 +896,7 @@ export async function cancelBooking(
     return { ...cancelled, clawback: lines.map(serializeClawbackLine) };
   });
 
+  await queueShowroomPush(db, { unitId: cancelledBooking.unitId });
   await notifyBookingCancelled(db, { bookingId: cancelledBooking.id });
   return cancelledBooking;
 }

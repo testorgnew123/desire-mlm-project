@@ -15,6 +15,7 @@
 import { Prisma } from "@desire/db";
 import type { PrismaClient, UnitStatus } from "@desire/db";
 import { writeAuditLog, type AuditContext } from "./audit";
+import { queueShowroomPush } from "./showroom-push";
 import { assertValidTransition } from "./unit-transitions";
 
 // ── Errors ─────────────────────────────────────────────────────────────
@@ -128,7 +129,7 @@ export async function acquireHold(db: PrismaClient, params: AcquireHoldParams): 
   const now = params.now ?? new Date();
 
   try {
-    return await db.$transaction(
+    const acquired = await db.$transaction(
       async (tx) => {
         // 1. Row-lock the unit. Every concurrent attempt queues here.
         const locked = await tx.$queryRaw<LockedUnitRow[]>`
@@ -233,6 +234,9 @@ export async function acquireHold(db: PrismaClient, params: AcquireHoldParams): 
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
     );
+    // Committed: the project's showroom now shows this plot on hold.
+    await queueShowroomPush(db, { unitId: params.unitId });
+    return acquired;
   } catch (err) {
     // P2002 on unit_holds = the partial unique index fired. Only reachable if
     // the row lock was somehow bypassed -- still surface it as a clean, named
@@ -299,7 +303,7 @@ export async function releaseHold(
     throw new HoldGuardError("Admin force-release requires a reason note.");
   }
 
-  await db.$transaction(async (tx) => {
+  const unitId = await db.$transaction(async (tx) => {
     const hold = await tx.unitHold.findFirst({ where: { id: params.holdId, releasedAt: null } });
     if (!hold) throw new HoldNotFoundError(params.holdId);
 
@@ -332,7 +336,9 @@ export async function releaseHold(
       after: { releasedAt: now, releaseReason: params.reason },
       reason: params.note,
     });
+    return hold.unitId;
   });
+  await queueShowroomPush(db, { unitId });
 }
 
 // ── Extend ─────────────────────────────────────────────────────────────
